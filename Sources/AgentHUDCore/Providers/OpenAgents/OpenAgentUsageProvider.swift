@@ -96,7 +96,7 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
     }
     func refreshAccountUsage(historyHours: Int) async {
         let now = clock()
-        let raw = OpenAgentCredentials.merge(credentials().filter { $0.isUsable(at: now) })
+        let raw = OpenAgentCredentials.merge(credentials().filter { $0.dormant || $0.isUsable(at: now) })
         let activeCredentials = Set(raw.map { $0.pool.id })
         let savedIdentities = identities.filter { $0.value.pool.evidence == .account }.mapValues(\.pool)
         identities = identities.filter { activeCredentials.contains($0.key) }
@@ -106,9 +106,11 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
             if let known = prior[credential.pool.id], known.pool.evidence == .account {
                 resolved.append((credential.pool.id, .init(service: credential.service, token: credential.token,
                     pool: known.pool, headers: credential.headers, clients: credential.clients, expiresAt: credential.expiresAt,
-                    usageURL: credential.usageURL, accountLabel: credential.accountLabel), known))
+                    usageURL: credential.usageURL, accountLabel: credential.accountLabel, dormant: credential.dormant), known))
                 continue
             }
+            // A dormant sign-in is never sent: without a known account it has no row to keep.
+            if credential.dormant { continue }
             do {
                 let identified = try await identify(credential)
                 resolved.append((credential.pool.id, identified, Identity(at: now, pool: identified.pool)))
@@ -136,6 +138,13 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
             var failures: [String] = [], allUnauthorized = true
             let identityNotice = identityNotices[account.pool.id] ?? nil
             for alias in aliases[account.pool.id] ?? [account] {
+                if alias.dormant {
+                    // Not a sign-out: the last reading stays until the client renews its token.
+                    failures.append(L10n.text("等 Kimi CLI 下次运行续期登录，显示的是上次读数",
+                                              "Waiting for the Kimi CLI to renew its sign-in; showing the last reading"))
+                    allUnauthorized = false
+                    continue
+                }
                 do {
                     let quota = try await fetch(alias, now)
                     results.append(.init(credential: account, quota: quota, notice: identityNotice, at: now, readAt: now, plan: quota.plan))

@@ -22,6 +22,8 @@ public enum HookEntry {
                 return 1
             }
         }
+        // agy's status line: saves its account report and prints nothing, so agy's own line is unchanged.
+        if arguments.count == 2, arguments[1] == AntigravityStatusLine.flag { return AntigravityStatusLine.runHook() }
         guard arguments.count == 3 else { return nil }
         let name = arguments[2]
         switch arguments[1] {
