@@ -77,7 +77,9 @@ final class OpenAgentProviderTests: XCTestCase {
         let home = try temp(), file = home.appendingPathComponent(".kimi-code/credentials/kimi-code.json")
         let raw = #"{"access_token":"expired","expires_at":1,"refresh_token":"do-not-use"}"#
         try write(raw, to: file)
-        XCTAssertTrue(OpenAgentCredentials.discover(home: home, environment: [:], now: now).isEmpty)
+        // Still signed in: kept dormant for its last reading, never refreshed, rewritten or sent.
+        let found = OpenAgentCredentials.discover(home: home, environment: [:], now: now)
+        XCTAssertEqual(found.map(\.dormant), [true])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), raw)
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".kimi-code/device_id").path))
     }

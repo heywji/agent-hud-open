@@ -14,6 +14,9 @@ struct OpenAgentCredential: Sendable {
     var usageURL: URL? = nil
     /// How the account names itself, such as a console account's email; nil for an API key.
     var accountLabel: String? = nil
+    /// A client sign-in whose access token has expired but which the client can still renew (Kimi Code keeps a
+    /// refresh token): the account stays signed in and keeps its last reading, but nothing is sent with this token.
+    var dormant = false
     func isUsable(at now: Date) -> Bool { expiresAt.map { $0 > now.addingTimeInterval(60) } ?? true }
     var endpoint: URL {
         if let usageURL { return usageURL }
@@ -156,14 +159,19 @@ enum OpenAgentCredentials {
                 if let oauthHost, (oauthHost == "https://auth.kimi.ai") != (service == .kimiGlobal) { continue }
                 let auth = read(paths.kimi.appendingPathComponent("credentials/" + kimiStorageName(service) + ".json"))
                 guard let token = auth["access_token"].stringValue, !token.isEmpty,
-                      let expiry = auth["expires_at"].numberValue, expiry > now.timeIntervalSince1970 + 60 else { continue }
+                      let expiry = auth["expires_at"].numberValue else { continue }
+                // Kimi's access token lives 15 minutes and only the Kimi CLI renews it, when it runs. Between runs the
+                // account is still signed in: it stays, dormant, with its last reading instead of disappearing.
+                let expired = expiry <= now.timeIntervalSince1970 + 60
+                if expired && (auth["refresh_token"].stringValue ?? "").isEmpty { continue }
                 var headers: [String: String] = [:]
                 if let device = try? String(contentsOf: paths.kimi.appendingPathComponent("device_id"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !device.isEmpty {
                     headers["X-Msh-Device-Id"] = device
                 }
-                let value = credential(service, token: token, client: "Kimi", headers: headers,
+                var value = credential(service, token: token, client: "Kimi", headers: headers,
                     expiresAt: Date(timeIntervalSince1970: expiry))
-                if value.isUsable(at: now) { found.append(value) }
+                value.dormant = expired
+                if expired || value.isUsable(at: now) { found.append(value) }
             }
         }
         return merge(found)

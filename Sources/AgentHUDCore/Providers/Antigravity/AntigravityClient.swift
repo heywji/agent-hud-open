@@ -7,7 +7,13 @@ struct AntigravityClient: Sendable {
         "ideName": .string("antigravity"), "extensionName": .string("antigravity"), "locale": .string("en"), "ideVersion": .string("unknown")
     ])])
 
+    /// Quota comes only from agy's status-line reports. The local-service reading below is kept with its tests but no
+    /// longer runs: Google's terms do not allow other tools to call Antigravity's language server (upstream #214).
     func fetch() async throws -> ProviderQuota {
+        AntigravityStatusLine.quota()
+    }
+
+    func fetchFromLocalService() async throws -> ProviderQuota {
         let candidates = try await AntigravityService.running()
         guard !candidates.isEmpty else {
             return ProviderQuota(notice: AdditionalSource.antigravity.isInstalled()
@@ -77,7 +83,7 @@ struct AntigravityClient: Sendable {
         }
     }
 
-    private static func compactName(word: String?, duration: TimeInterval?, allModels: Bool) -> String? {
+    static func compactName(word: String?, duration: TimeInterval?, allModels: Bool) -> String? {
         let period = WindowNames.Period(seconds: duration)
         if allModels { return period?.shortName }
         guard let word else { return nil }

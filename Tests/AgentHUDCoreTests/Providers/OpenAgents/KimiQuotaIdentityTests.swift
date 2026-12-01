@@ -149,6 +149,36 @@ final class KimiQuotaIdentityTests: XCTestCase {
         XCTAssertEqual(requests.filter { $0 == "usages" }.count, 2, "each account refresh reads the pool while its credential lasts")
     }
 
+    /// Kimi's CLI renews its 15-minute token only while it runs. Between runs the sign-in is dormant: the account keeps
+    /// its rows and last reading, and the expired token is never sent.
+    func testDormantSignInKeepsTheLastReadingAndSendsNothing() async throws {
+        var fresh = credential("cli-token", expiresAt: now.addingTimeInterval(900))
+        let input = Inputs(now: now, credentials: [fresh])
+        let server = Server()
+        let retained = RetainedUsageProvider(provider: provider(input, server))
+        let good = try await retained.fetchAccountAndLocalUsage(agents: [], historyHours: 24)
+        XCTAssertEqual(good.snapshots.count, 2)
+        let before = await server.requests.count
+        fresh.dormant = true
+        input.replace([fresh])
+        input.advance(3600)
+        let later = try await retained.fetchAccountAndLocalUsage(agents: [], historyHours: 24)
+        XCTAssertEqual(later.snapshots, good.snapshots)
+        XCTAssertEqual(later.discoveredAgents.map(\.id), good.discoveredAgents.map(\.id))
+        XCTAssertEqual(later.activeQuotaPoolIDs?["Kimi"]?.count, 1)
+        let after = await server.requests.count
+        XCTAssertEqual(after, before, "an expired token is never sent")
+    }
+
+    func testExpiredKimiSignInWithoutRefreshTokenIsDropped() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent(".kimi-code/credentials/kimi-code.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"access_token":"expired","expires_at":1}"#.utf8).write(to: file)
+        XCTAssertTrue(OpenAgentCredentials.discover(home: home, environment: [:], now: now).isEmpty)
+    }
+
     func testTemporaryFailureRetainsActiveQuotaButUnauthorizedDoesNot() async throws {
         let input = Inputs(now: now, credentials: [credential("first-key")])
         let server = Server()
@@ -241,6 +271,7 @@ final class KimiQuotaIdentityTests: XCTestCase {
         var credentials: [OpenAgentCredential] { lock.withLock { values } }
         func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
         func removeCredentials() { lock.withLock { values = [] } }
+        func replace(_ credentials: [OpenAgentCredential]) { lock.withLock { values = credentials } }
     }
     private actor Server {
         private var rejectedProfiles: Set<String> = []
