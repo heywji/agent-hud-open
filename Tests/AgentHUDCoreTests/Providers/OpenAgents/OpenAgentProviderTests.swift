@@ -75,11 +75,13 @@ final class OpenAgentProviderTests: XCTestCase {
 
     func testExpiredKimiCredentialsAreNotRefreshedOrRewritten() throws {
         let home = try temp(), file = home.appendingPathComponent(".kimi-code/credentials/kimi-code.json")
-        let raw = #"{"access_token":"expired","expires_at":1,"refresh_token":"do-not-use"}"#
+        let raw = #"{"access_token":"expired","expires_at":1,"refresh_token":"fixture-refresh"}"#
         try write(raw, to: file)
-        // Still signed in: kept dormant for its last reading, never refreshed, rewritten or sent.
+        // Still signed in: kept dormant with its refresh token, which only the usage provider renews, in memory. The
+        // file is never rewritten and the expired token never sent.
         let found = OpenAgentCredentials.discover(home: home, environment: [:], now: now)
         XCTAssertEqual(found.map(\.dormant), [true])
+        XCTAssertEqual(found.map(\.refreshToken), ["fixture-refresh"])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), raw)
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".kimi-code/device_id").path))
     }
