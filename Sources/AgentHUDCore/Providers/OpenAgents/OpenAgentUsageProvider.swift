@@ -8,6 +8,20 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
     private let fetchQuota: @Sendable (OpenAgentCredential, Date) async throws -> ProviderQuota
     private let identify: @Sendable (OpenAgentCredential) async throws -> OpenAgentCredential
     private let apiServices: @Sendable () -> [AgentService]
+    private let renew: (@Sendable (OpenAgentCredential, String, Date) async throws -> OpenAgentQuotaClient.Renewal)?
+    /// Kimi Code sign-ins renewed in memory, by the file credential's pool id. Never written anywhere.
+    private struct Renewed: Sendable {
+        /// The file's refresh token: once the CLI rewrites the file, the file is followed again.
+        let fileRefreshToken: String
+        var refreshToken: String
+        var token: String? = nil
+        var expiresAt: Date? = nil
+        var retryAt: Date? = nil
+        var failure: String? = nil
+        var signedOut = false
+    }
+    private var renewed: [String: Renewed] = [:]
+    static let renewalRetryInterval: TimeInterval = 300
     private struct Identity: Sendable {
         let at: Date
         let pool: BillingPool
@@ -41,8 +55,10 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
          identityCacheURL: URL? = nil,
          apiServices: @escaping @Sendable () -> [AgentService] = { [] },
          watchedDirectories: [URL]? = nil, fileChanges: @escaping @Sendable (Set<String>?) async -> Void = { _ in },
-         ledger: UsageLedger = .inMemory()) {
+         ledger: UsageLedger = .inMemory(),
+         renew: (@Sendable (OpenAgentCredential, String, Date) async throws -> OpenAgentQuotaClient.Renewal)? = nil) {
         self.credentials = credentials; self.sessions = sessions; self.fetchQuota = fetchQuota
+        self.renew = renew
         noteChanges = fileChanges
         self.history = history; self.identify = identify; self.clock = clock
         self.apiServices = apiServices
@@ -66,7 +82,40 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
             identityCacheURL: persistHistory ? AppSupport.directory.appendingPathComponent("open-agent-identities.json") : nil,
             apiServices: { AgentAPIServiceDiscovery.discover() },
             watchedDirectories: [paths.openCode, paths.piTurns] + paths.roots(for: .kimi) + paths.roots(for: .pi),
-            fileChanges: { await local.fileChanges($0) }, ledger: ledger)
+            fileChanges: { await local.fileChanges($0) }, ledger: ledger,
+            renew: { try await OpenAgentQuotaClient().renew($0, refreshToken: $1, now: $2) })
+    }
+
+    /// A dormant Kimi Code sign-in with the access token renewed in memory, while one lasts; at most one renewal per
+    /// token lifetime, none within `renewalRetryInterval` of a failed one, and none after a refusal until the file changes.
+    private func renewing(_ credentials: [OpenAgentCredential], now: Date) async -> [OpenAgentCredential] {
+        let dormant = credentials.filter { $0.dormant && $0.refreshToken != nil }
+        renewed = renewed.filter { key, value in dormant.contains { $0.pool.id == key && $0.refreshToken == value.fileRefreshToken } }
+        guard let renew else { return credentials }
+        var result: [OpenAgentCredential] = []
+        for credential in credentials {
+            guard credential.dormant, let fileRefresh = credential.refreshToken else { result.append(credential); continue }
+            let key = credential.pool.id
+            var state = renewed[key] ?? Renewed(fileRefreshToken: fileRefresh, refreshToken: fileRefresh)
+            let valid = state.expiresAt.map { $0 > now.addingTimeInterval(60) } ?? false
+            if !state.signedOut, !valid, (state.retryAt ?? .distantPast) <= now {
+                do {
+                    let fresh = try await renew(credential, state.refreshToken, now)
+                    state.token = fresh.token; state.expiresAt = fresh.expiresAt
+                    state.refreshToken = fresh.refreshToken ?? state.refreshToken
+                    state.retryAt = nil; state.failure = nil
+                } catch {
+                    state.token = nil; state.expiresAt = nil
+                    if OpenAgentQuotaClient.isSignedOut(error) { state.signedOut = true }
+                    else { state.retryAt = now.addingTimeInterval(Self.renewalRetryInterval); state.failure = error.localizedDescription }
+                }
+            }
+            renewed[key] = state
+            if let token = state.token, let expiry = state.expiresAt, expiry > now.addingTimeInterval(60) {
+                result.append(credential.bearing(token, until: expiry))
+            } else { result.append(credential) }
+        }
+        return result
     }
 
     func fileChanges(_ paths: Set<String>?) async { await noteChanges(paths) }
@@ -96,7 +145,7 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
     }
     func refreshAccountUsage(historyHours: Int) async {
         let now = clock()
-        let raw = OpenAgentCredentials.merge(credentials().filter { $0.dormant || $0.isUsable(at: now) })
+        let raw = await renewing(OpenAgentCredentials.merge(credentials().filter { $0.dormant || $0.isUsable(at: now) }), now: now)
         let activeCredentials = Set(raw.map { $0.pool.id })
         let savedIdentities = identities.filter { $0.value.pool.evidence == .account }.mapValues(\.pool)
         identities = identities.filter { activeCredentials.contains($0.key) }
@@ -127,9 +176,9 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
                 try JSONEncoder().encode(confirmed).write(to: identityCacheURL, options: .atomic)
             } catch { NSLog("[AgentHUD] Account identity cache write failed: %@", error.localizedDescription) }
         }
-        let resolvedCredentials = resolved.sorted { $0.0 < $1.0 }.map { $0.1 }
-        let aliases = Dictionary(grouping: resolvedCredentials, by: { $0.pool.id })
-        let accounts = OpenAgentCredentials.merge(resolvedCredentials)
+        let ordered = resolved.sorted { $0.0 < $1.0 }
+        let aliases = Dictionary(grouping: ordered, by: { $0.1.pool.id })
+        let accounts = OpenAgentCredentials.merge(ordered.map { $0.1 })
         let active = Set(accounts.map { $0.pool.id })
         let old = (cached ?? [:]).filter { active.contains($0.key) }, fetch = fetchQuota
         let identityNotices = Dictionary(uniqueKeysWithValues: resolved.map { ($0.0, $0.2.notice) })
@@ -137,11 +186,21 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
         accounts: for account in accounts.sorted(by: { $0.pool.id < $1.pool.id }) {
             var failures: [String] = [], allUnauthorized = true
             let identityNotice = identityNotices[account.pool.id] ?? nil
-            for alias in aliases[account.pool.id] ?? [account] {
+            for (key, alias, _) in aliases[account.pool.id] ?? [] {
                 if alias.dormant {
-                    // Not a sign-out: the last reading stays until the client renews its token.
-                    failures.append(L10n.text("等 Kimi CLI 下次运行续期登录，显示的是上次读数",
-                                              "Waiting for the Kimi CLI to renew its sign-in; showing the last reading"))
+                    if let state = renewed[key], state.signedOut {
+                        // The sign-in was refused its renewal: signed out, as a rejected token is.
+                        failures.append(ProviderHTTPError(status: 401).localizedDescription)
+                        continue
+                    }
+                    // Not a sign-out: the last reading stays until a renewal succeeds.
+                    if let failure = renewed[key]?.failure {
+                        failures.append(L10n.text("Kimi 登录续期失败（\(failure)），显示的是上次读数",
+                                                  "Could not renew the Kimi sign-in (\(failure)); showing the last reading"))
+                    } else {
+                        failures.append(L10n.text("等 Kimi CLI 下次运行续期登录，显示的是上次读数",
+                                                  "Waiting for the Kimi CLI to renew its sign-in; showing the last reading"))
+                    }
                     allUnauthorized = false
                     continue
                 }

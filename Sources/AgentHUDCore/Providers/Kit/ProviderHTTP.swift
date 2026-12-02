@@ -29,7 +29,17 @@ struct ProviderHTTP: Sendable {
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw ProviderFailure.format }
         guard (200..<300).contains(response.statusCode) else {
-            throw ProviderHTTPError(status: response.statusCode)
+            // A refused OAuth request names its reason in the body, such as invalid_grant; nothing else of it is kept.
+            var body = Data()
+            if (400..<500).contains(response.statusCode) {
+                do {
+                    for try await byte in bytes {
+                        guard body.count < 64 * 1024 else { break }
+                        body.append(byte)
+                    }
+                } catch {}
+            }
+            throw ProviderHTTPError(status: response.statusCode, code: (try? ProviderJSON.read(body))?["error"].stringValue)
         }
         if let status = response.value(forHTTPHeaderField: "grpc-status"), status != "0" {
             throw ProviderFailure.format
@@ -60,6 +70,8 @@ struct ProviderHTTP: Sendable {
 
 struct ProviderHTTPError: LocalizedError, Sendable {
     let status: Int
+    /// The OAuth error a refused request gave, such as invalid_grant.
+    var code: String? = nil
     var isAuthentication: Bool { status == 401 || status == 403 }
     var errorDescription: String? {
         isAuthentication

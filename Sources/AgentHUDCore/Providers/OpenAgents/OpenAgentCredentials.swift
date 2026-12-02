@@ -17,7 +17,14 @@ struct OpenAgentCredential: Sendable {
     /// A client sign-in whose access token has expired but which the client can still renew (Kimi Code keeps a
     /// refresh token): the account stays signed in and keeps its last reading, but nothing is sent with this token.
     var dormant = false
+    /// A dormant Kimi Code sign-in's refresh token, which the usage provider renews it with, in memory only.
+    var refreshToken: String? = nil
     func isUsable(at now: Date) -> Bool { expiresAt.map { $0 > now.addingTimeInterval(60) } ?? true }
+    /// The same sign-in with an access token the HUD renewed: its pool, and so its account and rows, stay the file's.
+    func bearing(_ token: String, until expiry: Date) -> OpenAgentCredential {
+        .init(service: service, token: token, pool: pool, headers: headers, clients: clients, expiresAt: expiry,
+              usageURL: usageURL, accountLabel: accountLabel)
+    }
     var endpoint: URL {
         if let usageURL { return usageURL }
         return switch service {
@@ -30,7 +37,8 @@ struct OpenAgentCredential: Sendable {
     }
 }
 
-/// Read-only discovery. No shell commands, token refresh, browser cookies, or credential writes.
+/// Read-only discovery. No shell commands, browser cookies, or credential writes, and no token refresh here: an expired
+/// Kimi Code sign-in is handed on dormant with its refresh token, which `OpenAgentUsageProvider` renews in memory only.
 /// Different keys remain separate unless provider-owned account identity proves they share a pool.
 enum OpenAgentCredentials {
     static func read(_ url: URL, json5: Bool = false) -> ProviderJSON {
@@ -160,10 +168,12 @@ enum OpenAgentCredentials {
                 let auth = read(paths.kimi.appendingPathComponent("credentials/" + kimiStorageName(service) + ".json"))
                 guard let token = auth["access_token"].stringValue, !token.isEmpty,
                       let expiry = auth["expires_at"].numberValue else { continue }
-                // Kimi's access token lives 15 minutes and only the Kimi CLI renews it, when it runs. Between runs the
-                // account is still signed in: it stays, dormant, with its last reading instead of disappearing.
+                // Kimi's access token lives 15 minutes and the Kimi CLI renews it in this file only when it runs here.
+                // Between runs the account is still signed in: it stays, dormant, with its refresh token, and the usage
+                // provider renews it in memory instead of the account disappearing.
                 let expired = expiry <= now.timeIntervalSince1970 + 60
-                if expired && (auth["refresh_token"].stringValue ?? "").isEmpty { continue }
+                let refresh = auth["refresh_token"].stringValue ?? ""
+                if expired && refresh.isEmpty { continue }
                 var headers: [String: String] = [:]
                 if let device = try? String(contentsOf: paths.kimi.appendingPathComponent("device_id"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !device.isEmpty {
                     headers["X-Msh-Device-Id"] = device
@@ -171,6 +181,7 @@ enum OpenAgentCredentials {
                 var value = credential(service, token: token, client: "Kimi", headers: headers,
                     expiresAt: Date(timeIntervalSince1970: expiry))
                 value.dormant = expired
+                if expired { value.refreshToken = refresh }
                 if expired || value.isUsable(at: now) { found.append(value) }
             }
         }

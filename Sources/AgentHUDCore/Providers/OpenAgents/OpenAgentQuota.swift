@@ -32,6 +32,42 @@ struct OpenAgentQuotaClient: Sendable {
             headers: credential.headers, clients: credential.clients, expiresAt: credential.expiresAt)
     }
 
+    struct Renewal: Sendable {
+        let token: String
+        /// The rotated refresh token, which the next renewal uses; nil keeps the one used.
+        let refreshToken: String?
+        let expiresAt: Date
+    }
+    /// Renews a Kimi Code sign-in as the Kimi CLI does (its `refreshAccessToken`), for the HUD's memory only: the
+    /// credentials file stays the CLI's. A 401, 403 or invalid_grant means the sign-in is gone.
+    func renew(_ credential: OpenAgentCredential, refreshToken: String, now: Date) async throws -> Renewal {
+        let host = switch credential.service {
+        case .kimi: "https://auth.kimi.com"
+        case .kimiGlobal: "https://auth.kimi.ai"
+        default: throw ProviderFailure.format
+        }
+        var request = URLRequest(url: URL(string: host + "/api/oauth/token")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        for (key, value) in credential.headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
+        let form = [("client_id", "17e5f671-d194-4dfb-9706-5516cb48c098"), ("grant_type", "refresh_token"), ("refresh_token", refreshToken)]
+        request.httpBody = Data(form.map { "\($0)=\($1.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
+            .joined(separator: "&").utf8)
+        let json = try ProviderJSON.read(await http.send(request))
+        guard let token = json["access_token"].stringValue, !token.isEmpty,
+              let lifetime = Self.numeric(json["expires_in"]), lifetime > 0, lifetime <= 86400 * 366 else { throw ProviderFailure.format }
+        return .init(token: token, refreshToken: json["refresh_token"].stringValue.flatMap { $0.isEmpty ? nil : $0 },
+                     expiresAt: now.addingTimeInterval(lifetime))
+    }
+    /// Whether a renewal was refused because the sign-in is gone, not for a while.
+    static func isSignedOut(_ error: Error) -> Bool {
+        guard let error = error as? ProviderHTTPError else { return false }
+        return error.isAuthentication || error.code == "invalid_grant"
+    }
+
     static func numeric(_ value: ProviderJSON) -> Double? {
         let n = value.numberValue ?? value.stringValue.flatMap(Double.init)
         return n.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
