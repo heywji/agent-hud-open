@@ -37,9 +37,22 @@ struct OpenAgentQuotaClient: Sendable {
         /// The rotated refresh token, which the next renewal uses; nil keeps the one used.
         let refreshToken: String?
         let expiresAt: Date
+        var scope: String? = nil
+        var tokenType: String? = nil
+        /// Where the tokens are kept. `saved`: the sign-in's file now holds them. `replaced`: the file was found holding
+        /// others than the sign-in had, whose account is not known to be the same. `memory`: only here.
+        enum Origin: Sendable { case memory, saved, replaced }
+        var origin = Origin.memory
     }
-    /// Renews a Kimi Code sign-in as the Kimi CLI does (its `refreshAccessToken`), for the HUD's memory only: the
-    /// credentials file stays the CLI's. A 401, 403 or invalid_grant means the sign-in is gone.
+    /// Renews a Kimi Code sign-in and keeps it in its file, for the CLI and every other HUD.
+    func renewInFile(_ credential: OpenAgentCredential, refreshToken: String, now: Date) async throws -> Renewal {
+        guard let file = credential.signInFile, let known = credential.refreshToken else { throw ProviderFailure.format }
+        return try await KimiSignInFile(url: file).renew(known: known, held: refreshToken, now: now) {
+            try await renew(credential, refreshToken: $0, now: now)
+        }
+    }
+    /// Renews a Kimi Code sign-in as the Kimi CLI does (its `refreshAccessToken`). A 401, 403 or invalid_grant means the
+    /// sign-in is gone.
     func renew(_ credential: OpenAgentCredential, refreshToken: String, now: Date) async throws -> Renewal {
         let host = switch credential.service {
         case .kimi: "https://auth.kimi.com"
@@ -60,7 +73,7 @@ struct OpenAgentQuotaClient: Sendable {
         guard let token = json["access_token"].stringValue, !token.isEmpty,
               let lifetime = Self.numeric(json["expires_in"]), lifetime > 0, lifetime <= 86400 * 366 else { throw ProviderFailure.format }
         return .init(token: token, refreshToken: json["refresh_token"].stringValue.flatMap { $0.isEmpty ? nil : $0 },
-                     expiresAt: now.addingTimeInterval(lifetime))
+                     expiresAt: now.addingTimeInterval(lifetime), scope: json["scope"].stringValue, tokenType: json["token_type"].stringValue)
     }
     /// Whether a renewal was refused because the sign-in is gone, not for a while.
     static func isSignedOut(_ error: Error) -> Bool {

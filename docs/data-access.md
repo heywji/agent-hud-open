@@ -30,6 +30,7 @@ Per-client fields, endpoints and stored data: [providers](providers.md). Token c
 - OpenClaw's agent database also stores authentication profiles; only its session tables are queried.
 - Custom endpoints are not assumed to share official billing accounts, and executable key resolvers are never run.
 - Kimi account identity is confirmed through the official profile endpoint, separately for each deployment; only hashed credential-to-account associations are cached, and accounts are never merged from matching quota values, reset times or unverified token claims.
+- An expired Kimi Code sign-in is renewed at Kimi's own OAuth host and written back to the CLI's credentials file, readable by the user only, under the CLI's lock. Its tokens are stored nowhere else.
 - DeepSeek session liveness inspection reads the executable identity and start time of the processes holding a Harness profile; it does not read the profiles' contents.
 
 ## Local storage
