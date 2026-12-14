@@ -20,6 +20,8 @@ public enum HookEntry {
         }
         // agy's status line: saves its account report and prints nothing, so agy's own line is unchanged.
         if arguments.count == 2, arguments[1] == AntigravityStatusLine.flag { return AntigravityStatusLine.runHook() }
+        // What `agy usage --json` printed after a headless run, which draws no status line.
+        if arguments.count == 2, arguments[1] == AntigravityStatusLine.usageFlag { return AntigravityStatusLine.runUsage() }
         guard arguments.count == 3 else { return nil }
         let name = arguments[2]
         switch arguments[1] {

@@ -11,6 +11,8 @@ actor AdditionalUsageProvider: UsageProvider, LedgerRecording {
     private let history: QuotaHistoryStore
     private let clock: @Sendable () -> Date
     private let botQuotaDirectory: URL?
+    /// Where agy's reports are saved. The account steps only read them, so a new one is read at once.
+    private let reportDirectory: URL?
     private var lastQuota: (at: Date, result: Result<ProviderQuota, UsageProviderError>)?
     /// The account the last reading that succeeded resolved, which a failed reading keeps: usage kept per account must
     /// not move to another key and back whenever a quota request fails.
@@ -26,7 +28,7 @@ actor AdditionalUsageProvider: UsageProvider, LedgerRecording {
          history: QuotaHistoryStore,
          readCompletions: @escaping @Sendable (Date) throws -> [SessionCompletion] = { _ in [] },
          clock: @escaping @Sendable () -> Date = { Date() },
-         botQuotaDirectory: URL? = nil,
+         botQuotaDirectory: URL? = nil, reportDirectory: URL? = nil,
          refreshSessions: @escaping @Sendable (Int) async -> Void = { _ in },
          watchedDirectories: [URL]? = nil, fileChanges: @escaping @Sendable (Set<String>?) async -> Void = { _ in },
          ledger: UsageLedger = .inMemory()) {
@@ -36,6 +38,7 @@ actor AdditionalUsageProvider: UsageProvider, LedgerRecording {
         self.refreshSessions = refreshSessions
         self.history = history; self.clock = clock
         self.botQuotaDirectory = botQuotaDirectory
+        self.reportDirectory = reportDirectory
         self.watchedDirectories = watchedDirectories
         self.ledger = ledger
         sessionLedger = SessionLedger(source: source.rawValue, ledger: ledger)
@@ -49,6 +52,7 @@ actor AdditionalUsageProvider: UsageProvider, LedgerRecording {
         let cursor = CursorClient()
         let grok = GrokClient()
         let consented = CopilotClient.consent(in: settings)
+        let reports = source == .antigravity ? AntigravityStatusLine.directory : nil
         return AdditionalUsageProvider(source: source, readQuota: {
             switch source {
             case .antigravity: return try await AntigravityClient().fetch()
@@ -65,20 +69,23 @@ actor AdditionalUsageProvider: UsageProvider, LedgerRecording {
         readCompletions: { since in
             guard let hook = CompletionHooks.Source(rawValue: source.rawValue) else { return [] }
             return try CompletionHooks.read(source: hook, since: since)
-        }, botQuotaDirectory: source == .grok ? grok.botDirectory : nil, refreshSessions: { hours in
+        }, botQuotaDirectory: source == .grok ? grok.botDirectory : nil, reportDirectory: reports, refreshSessions: { hours in
             if source == .cursor {
                 let read = await cursor.sessions(since: Date().addingTimeInterval(-Double(max(168, hours)) * 3600))
                 await grokBotRoutineRuns?.refresh(billed: read.sessions.map(\.id)) { try await cursor.grokBotAutomations(agentIDs: $0) }
             }
         }, watchedDirectories: local.roots + (CompletionHooks.Source(rawValue: source.rawValue).map {
             [CompletionHooks.directory.appendingPathComponent($0.rawValue)]
-        } ?? []), fileChanges: { await local.fileChanges($0) }, ledger: ledger)
+        } ?? []) + (reports.map { [$0] } ?? []), fileChanges: { await local.fileChanges($0) }, ledger: ledger)
     }
 
     func fileChanges(_ paths: Set<String>?) async {
         await noteChanges(paths)
         if source == .grok, let paths, let botQuotaDirectory,
            GrokBotQuota.isQuotaChange(paths, in: botQuotaDirectory) {
+            await refreshAccountUsage(historyHours: 24)
+        }
+        if let paths, let reportDirectory, AntigravityStatusLine.isReportChange(paths, in: reportDirectory) {
             await refreshAccountUsage(historyHours: 24)
         }
     }
