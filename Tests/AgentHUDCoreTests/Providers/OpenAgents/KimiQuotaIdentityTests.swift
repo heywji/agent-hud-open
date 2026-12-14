@@ -180,8 +180,9 @@ final class KimiQuotaIdentityTests: XCTestCase {
         XCTAssertEqual(after, before, "an expired token is never sent")
     }
 
-    /// The HUD renews a dormant sign-in itself, in memory: the quota is read fresh with the renewed token, once per the
-    /// token's lifetime, then with the rotated refresh token. The account, its rows and its saved identity stay the file's.
+    /// A renewal that did not reach the sign-in's file is used from memory: the quota is read fresh with the renewed token,
+    /// once per the token's lifetime, then with the rotated refresh token. The account, its rows and its saved identity
+    /// stay the file's.
     func testDormantSignInIsRenewedInMemoryAndReadFresh() async throws {
         let cache = try directory().appendingPathComponent("identities.json")
         let input = Inputs(now: now, credentials: [credential("cli-token", expiresAt: now.addingTimeInterval(900))])

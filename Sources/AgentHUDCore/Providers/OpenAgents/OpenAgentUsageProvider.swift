@@ -9,7 +9,7 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
     private let identify: @Sendable (OpenAgentCredential) async throws -> OpenAgentCredential
     private let apiServices: @Sendable () -> [AgentService]
     private let renew: (@Sendable (OpenAgentCredential, String, Date) async throws -> OpenAgentQuotaClient.Renewal)?
-    /// Kimi Code sign-ins renewed in memory, by the file credential's pool id. Never written anywhere.
+    /// Kimi Code sign-ins whose renewal failed, or succeeded without reaching their file, by the file credential's pool id.
     private struct Renewed: Sendable {
         /// The file's refresh token: once the CLI rewrites the file, the file is followed again.
         let fileRefreshToken: String
@@ -83,11 +83,12 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
             apiServices: { AgentAPIServiceDiscovery.discover() },
             watchedDirectories: [paths.openCode, paths.piTurns] + paths.roots(for: .kimi) + paths.roots(for: .pi),
             fileChanges: { await local.fileChanges($0) }, ledger: ledger,
-            renew: { try await OpenAgentQuotaClient().renew($0, refreshToken: $1, now: $2) })
+            renew: { try await OpenAgentQuotaClient().renewInFile($0, refreshToken: $1, now: $2) })
     }
 
-    /// A dormant Kimi Code sign-in with the access token renewed in memory, while one lasts; at most one renewal per
-    /// token lifetime, none within `renewalRetryInterval` of a failed one, and none after a refusal until the file changes.
+    /// A dormant Kimi Code sign-in renewed, as its file then holds it; at most one renewal per token lifetime, none within
+    /// `renewalRetryInterval` of a failed one, and none after a refusal until the file changes. A renewal that did not
+    /// reach the file is used from memory.
     private func renewing(_ credentials: [OpenAgentCredential], now: Date) async -> [OpenAgentCredential] {
         let dormant = credentials.filter { $0.dormant && $0.refreshToken != nil }
         renewed = renewed.filter { key, value in dormant.contains { $0.pool.id == key && $0.refreshToken == value.fileRefreshToken } }
@@ -101,6 +102,14 @@ actor OpenAgentUsageProvider: UsageProvider, LedgerRecording {
             if !state.signedOut, !valid, (state.retryAt ?? .distantPast) <= now {
                 do {
                     let fresh = try await renew(credential, state.refreshToken, now)
+                    if fresh.origin != .memory {
+                        let current = credential.rewritten(fresh.token, until: fresh.expiresAt)
+                        // Kimi gave the new token for the old one, so the account is the same, under the new token's key.
+                        if fresh.origin == .saved { identities[current.pool.id] = identities[key] }
+                        renewed[key] = nil
+                        result.append(current)
+                        continue
+                    }
                     state.token = fresh.token; state.expiresAt = fresh.expiresAt
                     state.refreshToken = fresh.refreshToken ?? state.refreshToken
                     state.retryAt = nil; state.failure = nil

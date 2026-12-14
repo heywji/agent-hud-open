@@ -77,8 +77,8 @@ final class OpenAgentProviderTests: XCTestCase {
         let home = try temp(), file = home.appendingPathComponent(".kimi-code/credentials/kimi-code.json")
         let raw = #"{"access_token":"expired","expires_at":1,"refresh_token":"fixture-refresh"}"#
         try write(raw, to: file)
-        // Still signed in: kept dormant with its refresh token, which only the usage provider renews, in memory. The
-        // file is never rewritten and the expired token never sent.
+        // Still signed in: kept dormant with its refresh token, which only the usage provider renews. Discovery never
+        // rewrites the file, and the expired token is never sent.
         let found = OpenAgentCredentials.discover(home: home, environment: [:], now: now)
         XCTAssertEqual(found.map(\.dormant), [true])
         XCTAssertEqual(found.map(\.refreshToken), ["fixture-refresh"])
