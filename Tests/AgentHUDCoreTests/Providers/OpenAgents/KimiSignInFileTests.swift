@@ -170,7 +170,7 @@ final class KimiSignInFileTests: XCTestCase {
             used.append(refresh)
             let count = used.count
             try await Task.sleep(for: delay)
-            return .init(token: "access-\(count)", refreshToken: "refresh-\(count)", expiresAt: now.addingTimeInterval(900))
+            return .init(token: "access-\(count)", refreshToken: "refresh-\(count)", expiresAt: now.addingTimeInterval(900)) // notsecret: test placeholders
         }
         func answer(_ request: URLRequest, now: Date) async throws -> Data {
             switch request.url?.lastPathComponent {

@@ -438,7 +438,7 @@ final class KimiQuotaIdentityTests: XCTestCase {
     func testExpiredJWTIsExcludedEvenWhenConfiguredAsAnAPIKey() throws {
         let payload = Data("{\"exp\":\(Int(now.timeIntervalSince1970 - 1)),\"user_id\":\"unverified\"}".utf8)
             .base64EncodedString().replacingOccurrences(of: "=", with: "").replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-        let token = "eyJhbGciOiJub25lIn0.\(payload).fixture"
+        let token = "eyJhbGciOiJub25lIn0.\(payload).fixture" // notsecret: unsigned test JWT
         let discovered = OpenAgentCredentials.discover(home: try directory(), environment: ["KIMI_CODE_API_KEY": token], now: now)
         XCTAssertTrue(discovered.isEmpty)
         let unexpired = credential("eyJhbGciOiJub25lIn0.eyJleHAiOjE5OTk5OTk5OTksInVzZXJfaWQiOiJ1bnZlcmlmaWVkIn0.fixture")
@@ -488,7 +488,7 @@ final class KimiQuotaIdentityTests: XCTestCase {
         func renew(_ credential: OpenAgentCredential, refreshToken: String, now: Date) throws -> OpenAgentQuotaClient.Renewal {
             used.append(refreshToken)
             if let failure { throw failure }
-            return .init(token: "renewed-\(used.count)", refreshToken: "rotated-\(used.count)", expiresAt: now.addingTimeInterval(900))
+            return .init(token: "renewed-\(used.count)", refreshToken: "rotated-\(used.count)", expiresAt: now.addingTimeInterval(900)) // notsecret: test placeholders
         }
     }
 }
